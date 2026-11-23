@@ -1,5 +1,5 @@
 // Torus Kolye + CW-FT-180 - cevrimdisi onbellek. Her uygulama tek dosya; surum degisince CACHE adini artirin.
-const CACHE = "torus-kolye-v5";
+const CACHE = "torus-kolye-v6";
 const FILES = [
   "./torus_kolye.html",
   "./manifest.webmanifest",

@@ -61,6 +61,7 @@ input[type=range] { width: 100%; accent-color: var(--copper); height: 32px; }
 .chips { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
 .chips button { min-height: 42px; padding: 8px 0; font-size: 15px; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.seg button[data-mode="telefon"] { font-size: 14px; }
 .seg button { min-height: 44px; }
 .chips button[aria-pressed="true"], .seg button[aria-pressed="true"] { border-color: var(--copper); color: var(--copper); background: color-mix(in srgb, var(--copper) 10%, var(--card)); }
 .stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 14px; }
@@ -117,6 +118,9 @@ dialog ul { padding-left: 18px; margin: 8px 0 14px; font-size: 14.5px; }
       <button data-mode="sinus" aria-pressed="true">Sinüs</button>
       <button data-mode="darbe" aria-pressed="false">Darbe</button>
       <button data-mode="schumann" aria-pressed="false">7,83 Hz</button>
+      <button data-mode="p10" aria-pressed="false">10 Hz</button>
+      <button data-mode="p40" aria-pressed="false">40 Hz</button>
+      <button data-mode="telefon" aria-pressed="false">Telefon testi</button>
     </div>
     <label class="label" for="amp">Şiddet <b id="ampTxt">1000 mA · ≈ 710 µT</b></label>
     <input type="range" id="amp" min="100" max="1500" step="50" value="1000">
@@ -146,7 +150,7 @@ dialog ul { padding-left: 18px; margin: 8px 0 14px; font-size: 14.5px; }
     <div class="msg bad" id="fault" hidden></div>
   </section>
 
-  <p class="note">B bağlantısı. Sinüs: 100 Hz. Darbe: 100 Hz, %25 doluluk, 0,1 ms kenar; alan değişim hızı ve dokudaki E sinüsün ≈ 16 katı. 7,83 Hz: aynı darbe, 500 µs genişlik; E kenar hızına bağlı olduğundan darbe başına aynı, ortalama güç çok düşük. Alan ve E tahminleri simülasyondan (708 µT/A; 1,54 mV/m/A sinüs); ölçümle doğrulanmadı. Tıbbi cihaz değildir.</p>
+  <p class="note">B bağlantısı. Sinüs: 100 Hz. Darbe: 100 Hz, %25 doluluk, 0,1 ms kenar; alan değişim hızı ve dokudaki E sinüsün ≈ 16 katı. 7,83 Hz: aynı darbe, 500 µs genişlik; E kenar hızına bağlı olduğundan darbe başına aynı, ortalama güç çok düşük. 10 ve 40 Hz: %25 doluluklu darbe. Telefon testi: 2 Hz kare dalga; telefonda Phyphox → Manyetometre açıp telefonu kolyenin 2–3 cm üstüne tutun, alan kare dalga olarak görünür. Alan ve E tahminleri simülasyondan (708 µT/A; 1,54 mV/m/A sinüs); ölçümle doğrulanmadı. Tıbbi cihaz değildir.</p>
 </main>
 
 <dialog id="warnDlg">
@@ -173,8 +177,12 @@ const PRESETS = {
   sinus: { txt: "100 Hz sinüs", cmds: ["w 0", "f 100", "m sinus"] },
   darbe: { txt: `100 Hz darbe · %${DUTY}`, cmds: [`d ${DUTY}`, "f 100", "m darbe"] },
   schumann: { txt: "7,83 Hz darbe · 500 µs", cmds: ["schumann"] },
+  p10: { txt: `10 Hz darbe · %${DUTY}`, cmds: [`d ${DUTY}`, "f 10", "m darbe"] },
+  p40: { txt: `40 Hz darbe · %${DUTY}`, cmds: [`d ${DUTY}`, "f 40", "m darbe"] },
+  // telefon manyetometresi ~50-100 orn/s: 2 Hz kare dalga ekranda temiz gorunur
+  telefon: { txt: "Telefon testi · 2 Hz kare", cmds: ["d 50", "f 2", "m darbe"] },
 };
-const presetOf = (m, f) => m === "sinus" ? "sinus" : f < 10 ? "schumann" : "darbe";
+const presetOf = (m, f) => m === "sinus" ? "sinus" : f < 5 ? "telefon" : f < 9 ? "schumann" : f < 20 ? "p10" : f < 70 ? "p40" : "darbe";
 const $ = (id) => document.getElementById(id);
 let dev = null, cmdCh = null, staCh = null, demo = null, minutes = 20, pollTimer = null, mode = "sinus", ledTouched = 0;
 
@@ -270,7 +278,7 @@ $("btnConnect").onclick = async () => {
 // ---- demo modu: cihaz yokken arayuzu dener
 $("btnDemo").onclick = () => {
   demo = {
-    st: { on: false, led: $("ledSw").checked, mode, f: mode === "schumann" ? 7.83 : 100, iset: +$("amp").value, imeas: 0, vk: 0, vbat: 4.05, b: 0, left: 0, fault: "yok" },
+    st: { on: false, led: $("ledSw").checked, mode, f: { schumann: 7.83, p10: 10, p40: 40, telefon: 2 }[mode] || 100, iset: +$("amp").value, imeas: 0, vk: 0, vbat: 4.05, b: 0, left: 0, fault: "yok" },
     end: 0,
     cmd(c) {
       const s = this.st;
