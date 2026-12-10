@@ -28,6 +28,9 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.45 var(
   padding: calc(env(safe-area-inset-top, 0px) + 12px) 16px calc(env(safe-area-inset-bottom, 0px) + 20px); }
 main { max-width: 460px; margin: 0 auto; display: grid; gap: 14px; }
 header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.back { color: var(--ink-2); font-size: 14px; justify-self: start; }
+.connection-hint { color: var(--ink-2); font-size: 14px; margin: 0; }
+#baglanti { scroll-margin-top: 12px; }
 h1 { font-size: 20px; margin: 0; letter-spacing: .01em; }
 .conn { font-size: 13px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
 .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
@@ -82,17 +85,20 @@ dialog ul { padding-left: 18px; margin: 8px 0 14px; font-size: 14.5px; }
 </head>
 <body>
 <main>
+  <a class="back" href="./">← Ürün sayfası</a>
   <header>
     <h1>Torus Kolye</h1>
-    <span class="conn"><span class="dot" id="dot"></span><span id="connTxt">Bağlı değil</span></span>
+    <span class="conn"><span class="dot" id="dot"></span><span id="connTxt" role="status">Bağlı değil</span></span>
   </header>
 
-  <section class="card" aria-label="Bağlantı">
+  <section class="card" id="baglanti" aria-label="Bağlantı">
     <div class="row">
       <button class="primary" id="btnConnect">Cihaza bağlan</button>
       <button id="btnDemo">Demo modu</button>
     </div>
-    <div class="msg warn" id="support" hidden></div>
+    <p class="connection-hint">Kolyeyi açın, Bluetooth’u etkinleştirin ve cihaz listesinden <strong>TorusPEMF</strong>’i seçin.</p>
+    <div class="msg" id="demoInfo" hidden>Demo modu açık. Ekrandaki değerler simüle ediliyor.</div>
+    <div class="msg warn" id="support" role="status" hidden></div>
   </section>
 
   <section class="card" aria-label="Alan">
@@ -184,6 +190,7 @@ const PRESETS = {
 };
 const presetOf = (m, f) => m === "sinus" ? "sinus" : f < 5 ? "telefon" : f < 9 ? "schumann" : f < 20 ? "p10" : f < 70 ? "p40" : "darbe";
 const $ = (id) => document.getElementById(id);
+const openDemo = new URLSearchParams(location.search).get("mod") === "demo";
 let dev = null, cmdCh = null, staCh = null, demo = null, minutes = 20, pollTimer = null, mode = "sinus", ledTouched = 0;
 
 // ---- PWA: cevrimdisi calisma (HTTPS veya localhost gerekir)
@@ -243,7 +250,9 @@ function render(s) {
 function setConn(on, txt) {
   $("dot").classList.toggle("on", on);
   $("connTxt").textContent = txt;
-  $("btnOn").disabled = !on; $("btnOff").disabled = !on;
+  $("demoInfo").hidden = !demo;
+  $("btnOn").disabled = !on;
+  $("btnOff").disabled = true;
 }
 
 // ---- gercek cihaz (BLE)
@@ -253,25 +262,96 @@ async function send(cmd) {
   await cmdCh.writeValue(new TextEncoder().encode(cmd));
 }
 async function readStatus() {
-  if (!staCh) return;
-  try { render(parseStatus(new TextDecoder().decode(await staCh.readValue()))); } catch (e) { /* baglanti kopmus olabilir */ }
+  const channel = staCh;
+  if (!channel) return;
+  try {
+    const value = await channel.readValue();
+    if (channel === staCh && !demo) render(parseStatus(new TextDecoder().decode(value)));
+  } catch { /* Kopan bağlantıyı cihazın bağlantı olayı işler. */ }
 }
+
+function clearDevice() {
+  staCh?.removeEventListener("characteristicvaluechanged", readStatus);
+  const device = dev;
+  dev = cmdCh = staCh = null;
+  device?.removeEventListener("gattserverdisconnected", onDeviceDisconnected);
+  if (device?.gatt.connected) device.gatt.disconnect();
+}
+
+function resetReadings() {
+  render({ on: false, mode, f: 100, imeas: NaN, vk: NaN, vbat: NaN, fault: "yok" });
+  $("sBat").textContent = "—";
+  $("batBar").style.width = "0";
+  $("btnOn").disabled = true;
+}
+
+function onDeviceDisconnected(event) {
+  if (event.target !== dev) return;
+  clearInterval(pollTimer);
+  clearDevice();
+  resetReadings();
+  setConn(false, "Bağlantı koptu");
+  $("btnConnect").disabled = false;
+  $("btnDemo").disabled = false;
+}
+
 $("btnConnect").onclick = async () => {
+  const connectButton = $("btnConnect");
+  const demoButton = $("btnDemo");
+  const message = $("support");
+  const fromDemo = Boolean(demo);
+  connectButton.disabled = demoButton.disabled = true;
+  message.hidden = true;
+  let connected = false;
   try {
     dev = await navigator.bluetooth.requestDevice({ filters: [{ name: "TorusPEMF" }], optionalServices: [SVC] });
-    dev.addEventListener("gattserverdisconnected", () => { setConn(false, "Bağlantı koptu"); clearInterval(pollTimer); });
+    $("connTxt").textContent = "Bağlanıyor…";
     const srv = await dev.gatt.connect();
     const svc = await srv.getPrimaryService(SVC);
     cmdCh = await svc.getCharacteristic(CMD);
     staCh = await svc.getCharacteristic(STA);
-    // bildirim kisa (MTU) gelebilir; her bildirimde tam degeri okuyoruz
+    // Bildirim kısa gelebilir; olay geldiğinde tam değeri okuyoruz.
     await staCh.startNotifications().catch(() => {});
+    if (!dev.gatt.connected) throw new Error("Bluetooth bağlantısı koptu.");
+
+    if (fromDemo) {
+      clearInterval(pollTimer);
+      demo = null;
+      mode = "sinus";
+      $("amp").value = $("amp").defaultValue;
+      $("amp").oninput();
+      minutes = 20;
+      document.querySelectorAll(".chips button").forEach((button) => {
+        button.setAttribute("aria-pressed", String(Number(button.dataset.min) === minutes));
+      });
+      $("ledSw").checked = initialLed;
+      ledTouched = 0;
+      resetReadings();
+    } else {
+      await send(`a ${$("amp").value}`);
+      await send(`t ${minutes}`);
+      await sendMode();
+      await sendLed();
+    }
+
+    if (!dev.gatt.connected) throw new Error("Bluetooth bağlantısı koptu.");
+    dev.addEventListener("gattserverdisconnected", onDeviceDisconnected);
     staCh.addEventListener("characteristicvaluechanged", readStatus);
+    connected = true;
     setConn(true, dev.name || "Bağlı");
-    await send(`a ${$("amp").value}`); await send(`t ${minutes}`); await sendMode(); await sendLed();
-    clearInterval(pollTimer); pollTimer = setInterval(readStatus, 1500); readStatus();
-  } catch (e) {
-    if (e.name !== "NotFoundError") alert("Bağlanılamadı: " + e.message);
+    $("btnOn").disabled = true;
+    clearInterval(pollTimer);
+    pollTimer = setInterval(readStatus, 1500);
+    readStatus();
+  } catch (error) {
+    clearDevice();
+    setConn(Boolean(demo), demo ? "Demo modu" : "Bağlı değil");
+    message.textContent = error.name === "NotFoundError"
+      ? "Cihaz seçilmedi. Kolye açıksa yeniden deneyin."
+      : "Bağlantı kurulamadı. Kolyenin açık ve yakında olduğunu kontrol edip yeniden deneyin.";
+    message.hidden = false;
+  } finally {
+    connectButton.disabled = demoButton.disabled = connected;
   }
 };
 
@@ -301,7 +381,7 @@ $("btnDemo").onclick = () => {
       render(s);
     },
   };
-  setConn(true, "Demo");
+  setConn(true, "Demo modu");
   clearInterval(pollTimer); pollTimer = setInterval(() => demo.tick(), 500); demo.tick();
 };
 
@@ -322,10 +402,13 @@ document.querySelectorAll(".seg button").forEach((b) => b.onclick = () => {
 // ---- kontroller
 // ---- durum LED'i (firmware: led on | led off); tercih telefonda saklanır
 try { $("ledSw").checked = localStorage.getItem("torus_led") !== "0"; } catch {}
+const initialLed = $("ledSw").checked;
 async function sendLed() { await send($("ledSw").checked ? "led on" : "led off"); }
 $("ledSw").onchange = () => {
   ledTouched = Date.now();
-  try { localStorage.setItem("torus_led", $("ledSw").checked ? "1" : "0"); } catch {}
+  if (!demo) {
+    try { localStorage.setItem("torus_led", $("ledSw").checked ? "1" : "0"); } catch {}
+  }
   sendLed();
 };
 
@@ -341,6 +424,8 @@ document.querySelectorAll(".chips button").forEach((b) => b.onclick = () => {
   minutes = +b.dataset.min;
   send(`t ${minutes}`);
 });
+
+if (openDemo) $("btnDemo").click();
 </script>
 </body>
 </html>
